@@ -1,0 +1,178 @@
+nextflow_process {
+
+    name "Test Process LIGANDMPNN"
+    script "modules/local/ligandmpnn/main.nf"
+    process "LIGANDMPNN"
+
+    tag "modules"
+    tag "ligandmpnn"
+    tag "sequence"
+
+    // -------------------------------------------------------------------------
+    // STUB TESTS
+    // -------------------------------------------------------------------------
+
+    test("stub - emits ligandmpnn_num_sequences FASTAs carrying the backbone lineage") {
+        tag "stub"
+        options "-stub-run"
+
+        when {
+            params {
+                ligandmpnn_num_sequences = 2
+            }
+            process {
+                """
+                input[0] = [
+                    [ id: 'test_design', lineage: 'boltzgen_1' ],
+                    file("${projectDir}/modules/local/proteinmpnn/TESTDATA/test_structure.pdb"),
+                    file("${projectDir}/tests/data/test.fixed_regions")
+                ]
+                """
+            }
+        }
+
+        then {
+            def names = process.out.sequences[0][1].collect { path(it).fileName.toString() } as Set
+            assertAll(
+                { assert process.success },
+                { assert process.out.sequences.size() == 1 },
+                { assert process.out.versions.size() == 1 },
+
+                { assert names.size() == 2 },
+                { assert names.contains('boltzgen_1_mpnn_1_ligandmpnn.fa') },
+                { assert names.contains('boltzgen_1_mpnn_2_ligandmpnn.fa') },
+
+                { assert path(process.out.versions[0]).text.contains('LIGANDMPNN') },
+                { assert snapshot(process.out).match() }
+            )
+        }
+    }
+
+    test("stub - names differ from ProteinMPNN's for the same backbone") {
+        tag "stub"
+        options "-stub-run"
+
+        when {
+            params {
+                ligandmpnn_num_sequences = 2
+            }
+            process {
+                """
+                input[0] = [
+                    [ id: 'test_design', lineage: 'rfdiffusion_1' ],
+                    file("${projectDir}/modules/local/proteinmpnn/TESTDATA/test_structure.pdb"),
+                    file("${projectDir}/tests/data/test.fixed_regions")
+                ]
+                """
+            }
+        }
+
+        then {
+            def names = process.out.sequences[0][1].collect { path(it).fileName.toString() }
+            assertAll(
+                { assert process.success },
+                // Both sequence tools run on every backbone and their outputs are mixed
+                // into one channel, so the tool tag is the only thing keeping the two
+                // sets of filenames distinct.
+                { assert names.every { it.endsWith('_ligandmpnn.fa') } },
+                { assert names.every { !it.contains('proteinmpnn') } }
+            )
+        }
+    }
+
+    test("stub - sequence count follows ligandmpnn_num_sequences") {
+        tag "stub"
+        options "-stub-run"
+
+        when {
+            params {
+                ligandmpnn_num_sequences = 3
+            }
+            process {
+                """
+                input[0] = [
+                    [ id: 'test_design', lineage: 'boltzgen_2' ],
+                    file("${projectDir}/modules/local/proteinmpnn/TESTDATA/test_structure.pdb"),
+                    file("${projectDir}/tests/data/test.fixed_regions")
+                ]
+                """
+            }
+        }
+
+        then {
+            assertAll(
+                { assert process.success },
+                { assert process.out.sequences[0][1].size() == 3 }
+            )
+        }
+    }
+
+    test("stub - falls back to a design_idx lineage when meta has none") {
+        tag "stub"
+        options "-stub-run"
+
+        when {
+            params {
+                ligandmpnn_num_sequences = 1
+            }
+            process {
+                """
+                input[0] = [
+                    [ id: 'test_design', design_idx: 0 ],
+                    file("${projectDir}/modules/local/proteinmpnn/TESTDATA/test_structure.pdb"),
+                    file("${projectDir}/tests/data/test.fixed_regions")
+                ]
+                """
+            }
+        }
+
+        then {
+            // A single match is emitted as a scalar path, not a one-element list.
+            def seqs = process.out.sequences[0][1]
+            def seqList = seqs instanceof List ? seqs : [seqs]
+            assertAll(
+                { assert process.success },
+                { assert seqList.size() == 1 },
+                // LigandMPNN's fallback prefix is "design_", unlike ProteinMPNN's.
+                { assert path(seqList[0]).fileName.toString() ==
+                        'design_1_mpnn_1_ligandmpnn.fa' }
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // FULL TEST - needs the container and a GPU.  nf-test test --tag gpu
+    // -------------------------------------------------------------------------
+
+    test("ligandmpnn designs sequences for a backbone") {
+        tag "gpu"
+        tag "full"
+
+        when {
+            params {
+                ligandmpnn_num_sequences = 2
+            }
+            process {
+                """
+                input[0] = [
+                    [ id: 'test_design', lineage: 'boltzgen_1' ],
+                    file("${projectDir}/modules/local/proteinmpnn/TESTDATA/test_structure.pdb"),
+                    file("${projectDir}/tests/data/test.fixed_regions")
+                ]
+                """
+            }
+        }
+
+        then {
+            def fastas = process.out.sequences[0][1].collect { path(it) }
+            assertAll(
+                { assert process.success },
+                { assert fastas.size() == 2 },
+                { assert fastas.every { it.text.count('>') == 1 } },
+                // LigandMPNN separates chains with ':' where ProteinMPNN uses '/';
+                // the AlphaFold modules handle both, so either is acceptable here.
+                { assert fastas.every { it.text.readLines()[1] ==~ /^[A-Z\/:]+$/ } }
+            )
+        }
+    }
+}

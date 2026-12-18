@@ -22,6 +22,7 @@ process ALPHAFOLD {
     def use_gpu_relax = yaml_value('use_gpu_relax', 'true')
     def jax_platform = yaml_value('_jax_platform', 'cuda').toLowerCase()
 
+
     conda "${moduleDir}/environment.yml"
     container "${workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container
         ? 'docker://catgumag/alphafold:2.3.0'
@@ -138,9 +139,25 @@ process ALPHAFOLD {
         export NVIDIA_VISIBLE_DEVICES=""
     fi
     
+    # MPNN tools use chain separators in multi-chain FASTA: '/' (ProteinMPNN) or ':' (LigandMPNN).
+    # AlphaFold monomer only accepts single-chain FASTA, so extract the first chain.
+    clean_fasta="${fasta}"
+    if grep -qE '[/:]' "${fasta}"; then
+        python3 -c "
+import re
+with open('${fasta}') as f:
+    lines = f.read().strip().split('\\n')
+header = lines[0]
+seq = re.split('[/:]', ''.join(lines[1:]))[0]
+print(header)
+print(seq)
+" > single_chain.fa
+        clean_fasta="single_chain.fa"
+    fi
+
     # Run AlphaFold
     /app/run_alphafold.sh \\
-        --fasta_paths=${fasta} \\
+        --fasta_paths=\${clean_fasta} \\
         --data_dir=${data_dir} \\
         --output_dir=${output_dir}/ \\
         --db_preset=${db_preset} \\
@@ -159,6 +176,11 @@ process ALPHAFOLD {
     find ${output_dir} -name "*.pdb" -exec mv {} . \\;
     find ${output_dir} -name "*scores*.json" -exec mv {} . \\; 2>/dev/null || true
     find ${output_dir} -name "timings.json" -exec mv {} . \\; 2>/dev/null || true
+
+    # AlphaFold 2 writes its per-model pLDDTs and the ranking order to ranking_debug.json
+    # inside the prediction directory. Without this it is never collected, so every
+    # AlphaFold 2 row in the run summary would have no scores at all.
+    find ${output_dir} -name "ranking_debug.json" -exec mv {} ./ranking_debug.json \\; 2>/dev/null || true
 
     # Append module name so outputs are traceable to the generating tool.
     for f in *.pdb; do

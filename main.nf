@@ -38,31 +38,46 @@ workflow FOLDFLOW_PIPELINE {
     
     // Create design index channel
     def ch_input_pdb = channel.fromPath(params.input_pdb, checkIfExists: true)
-    def num_designs = (params.rfdiff_num_designs ?: params.num_designs ?: 3) as Integer
-    def design_indices = channel.of(0..(num_designs - 1))
-        .combine(ch_input_pdb)
-        .map { idx, pdb ->
-            def rfd_idx = (idx as Integer) + 1
-            def meta = [
-                id: params.output_prefix ?: "design",
-                design_idx: idx,
-                lineage: "rfdiffusion_${rfd_idx}"
-            ]
-            tuple(meta, idx, pdb)
-        }
-    
+
+    // Each backbone tool decides how many backbones it contributes via _num_outputs in
+    // its own YAML. We emit as many design indices as the greediest tool needs; each
+    // module then ignores the indices beyond its own count, so a tool set to 0 simply
+    // never runs.
+    def rfdiff_designs = ToolConfig.numOutputs(
+        params.rfdiff_config_path, params.rfdiff_config_name, params.rfdiff_num_designs, 3)
+    def boltzgen_designs = ToolConfig.numOutputs(
+        params.boltzgen_config_path, params.boltzgen_config_name, params.boltzgen_num_designs, 3)
+    def num_designs = Math.max(rfdiff_designs, boltzgen_designs)
+
+    if (num_designs < 1) {
+        log.warn "Both backbone tools have _num_outputs 0 - no designs will be generated."
+    }
+
+    def design_indices = num_designs > 0
+        ? channel.of(0..(num_designs - 1))
+            .combine(ch_input_pdb)
+            .map { idx, pdb ->
+                def meta = [
+                    id: params.output_prefix ?: "design",
+                    design_idx: idx
+                ]
+                tuple(meta, idx, pdb)
+            }
+        : channel.empty()
+
     // Run main workflow
     FOLDFLOW(
         design_indices
     )
     
     emit:
-    rfdiffusion_structures   = FOLDFLOW.out.rfdiffusion_structures
-    rfdiffusion_fixed_regions = FOLDFLOW.out.rfdiffusion_fixed_regions
-    mpnn_sequences            = FOLDFLOW.out.mpnn_sequences
+    summary_csv          = FOLDFLOW.out.summary_csv
+    design_structures    = FOLDFLOW.out.design_structures
+    design_fixed_regions = FOLDFLOW.out.design_fixed_regions
+    mpnn_sequences       = FOLDFLOW.out.mpnn_sequences
     alphafold_structures = FOLDFLOW.out.alphafold_structures
-    alphafold_scores = FOLDFLOW.out.alphafold_scores
-    versions = FOLDFLOW.out.versions
+    alphafold_scores     = FOLDFLOW.out.alphafold_scores
+    versions             = FOLDFLOW.out.versions
 }
 
 /*
